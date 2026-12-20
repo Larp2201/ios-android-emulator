@@ -18,6 +18,12 @@ enum LibraryPaths {
     static var apks: URL { root.appendingPathComponent("APKs", isDirectory: true) }
     static var icons: URL { root.appendingPathComponent("Icons", isDirectory: true) }
     static var library: URL { root.appendingPathComponent("library.json") }
+    static var importLog: URL { root.appendingPathComponent("import-log.txt") }
+    /// Where iOS copies files sent to the app with "Open in" / the share sheet.
+    static var inbox: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Inbox", isDirectory: true)
+    }
 
     static func apk(_ id: UUID) -> URL { apks.appendingPathComponent("\(id.uuidString).apk") }
     static func icon(_ id: UUID) -> URL { icons.appendingPathComponent("\(id.uuidString).png") }
@@ -27,6 +33,11 @@ enum LibraryPaths {
 final class LibraryStore: ObservableObject {
     @Published private(set) var apps: [InstalledApp] = []
     @Published var banner: ImportBanner?
+    @Published private(set) var importLog: [String] = []
+
+    private var importQueue: [URL] = []
+    private var currentImport: URL?
+    private var isDrainingQueue = false
 
     let engine: any AndroidEngine = UnavailableEngine()
     private let iconCache = NSCache<NSString, UIImage>()
@@ -36,6 +47,7 @@ final class LibraryStore: ObservableObject {
         try? fm.createDirectory(at: LibraryPaths.apks, withIntermediateDirectories: true)
         try? fm.createDirectory(at: LibraryPaths.icons, withIntermediateDirectories: true)
         load()
+        loadLog()
     }
 
     var totalSize: Int64 { apps.reduce(0) { $0 + $1.fileSize } }
@@ -50,9 +62,66 @@ final class LibraryStore: ObservableObject {
         return image
     }
 
+    // MARK: - Import queue
+
+    /// Queues files for import one at a time. Safe to call with the same file more than once.
+    func enqueueImport(_ urls: [URL]) {
+        for url in urls {
+            let key = Self.key(for: url)
+            let alreadyQueued = importQueue.contains { Self.key(for: $0) == key }
+            let inProgress = currentImport.map { Self.key(for: $0) == key } ?? false
+            if alreadyQueued || inProgress {
+                log("Skipped duplicate request for \(url.lastPathComponent)")
+                continue
+            }
+            log("Queued \(url.lastPathComponent)")
+            importQueue.append(url)
+        }
+        guard !isDrainingQueue, !importQueue.isEmpty else { return }
+        isDrainingQueue = true
+        Task {
+            while !importQueue.isEmpty {
+                let next = importQueue.removeFirst()
+                currentImport = next
+                await importAPK(from: next)
+                currentImport = nil
+            }
+            isDrainingQueue = false
+        }
+    }
+
+    /// Imports anything iOS left in the app's Inbox. Runs whenever the app becomes active, so files
+    /// sent with "Open in DroidLayer" are picked up even if the open request itself never arrives.
+    func importPendingInboxFiles() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: LibraryPaths.inbox,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let regular = files.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+        guard !regular.isEmpty else { return }
+        log("Found \(regular.count) file(s) waiting in Inbox")
+        enqueueImport(regular)
+    }
+
+    func handleOpenedURL(_ url: URL) {
+        log("Open request: \(url.path)")
+        guard url.isFileURL else {
+            log("Ignored: not a file")
+            return
+        }
+        enqueueImport([url])
+    }
+
+    private static func key(for url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
     // MARK: - Import
 
-    func importAPK(from url: URL) async {
+    private func importAPK(from url: URL) async {
+        log("Importing \(url.lastPathComponent)")
         showBanner(.working, "Importing \(url.lastPathComponent)…")
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
@@ -74,12 +143,21 @@ final class LibraryStore: ObservableObject {
                 }
             }.value
             try finishImport(info: info, tempURL: tempURL)
-            if url.path.contains("/Inbox/") {
-                try? FileManager.default.removeItem(at: url)
-            }
+            removeIfInInbox(url)
+            log("Added \(info.label) (\(info.packageName))")
             showBanner(.success, "Added \(info.label)")
         } catch {
+            // Clear failed Inbox files too, or they'd be retried every time the app opens.
+            removeIfInInbox(url)
+            log("Failed \(url.lastPathComponent): \(error.localizedDescription)")
             showBanner(.failure, error.localizedDescription)
+        }
+    }
+
+    private func removeIfInInbox(_ url: URL) {
+        let inbox = Self.key(for: LibraryPaths.inbox)
+        if Self.key(for: url).hasPrefix(inbox + "/") {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
@@ -151,7 +229,29 @@ final class LibraryStore: ObservableObject {
     }
 
     func showError(_ message: String) {
+        log("Error: \(message)")
         showBanner(.failure, message)
+    }
+
+    // MARK: - Import log
+
+    func log(_ message: String) {
+        let stamp = Date().formatted(date: .numeric, time: .standard)
+        importLog.append("[\(stamp)] \(message)")
+        if importLog.count > 200 {
+            importLog.removeFirst(importLog.count - 200)
+        }
+        try? importLog.joined(separator: "\n").write(to: LibraryPaths.importLog, atomically: true, encoding: .utf8)
+    }
+
+    func clearLog() {
+        importLog = []
+        try? FileManager.default.removeItem(at: LibraryPaths.importLog)
+    }
+
+    private func loadLog() {
+        guard let text = try? String(contentsOf: LibraryPaths.importLog, encoding: .utf8) else { return }
+        importLog = text.split(separator: "\n").map(String.init)
     }
 
     // MARK: - Persistence

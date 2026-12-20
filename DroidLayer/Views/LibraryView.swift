@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("librarySort") private var sortRaw = LibrarySort.recent.rawValue
     @AppStorage("largeTiles") private var largeTiles = true
     @AppStorage("showVersions") private var showVersions = true
@@ -71,6 +72,11 @@ struct LibraryView: View {
                 }
             }
             .animation(.spring(duration: 0.35), value: store.banner)
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active {
+                    store.importPendingInboxFiles()
+                }
+            }
             .navigationTitle("DroidLayer")
             .toolbarBackground(Theme.background, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -102,11 +108,7 @@ struct LibraryView: View {
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.apk], allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let urls):
-                    Task {
-                        for url in urls {
-                            await store.importAPK(from: url)
-                        }
-                    }
+                    store.enqueueImport(urls)
                 case .failure(let error):
                     store.showError(error.localizedDescription)
                 }

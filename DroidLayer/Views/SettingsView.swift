@@ -46,6 +46,13 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Theme.surface)
 
+                Section("Diagnostics") {
+                    NavigationLink("Import log") {
+                        ImportLogView()
+                    }
+                }
+                .listRowBackground(Theme.surface)
+
                 Section("About") {
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("By", value: "Larpfx")
@@ -69,5 +76,51 @@ struct SettingsView: View {
             }
         }
         .tint(Theme.accent)
+    }
+}
+
+struct ImportLogView: View {
+    @EnvironmentObject private var store: LibraryStore
+
+    var body: some View {
+        ScrollView {
+            if store.importLog.isEmpty {
+                Text("Nothing logged yet. Import an APK and its steps appear here.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(store.importLog.reversed().enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Theme.textPrimary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle("Import log")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    UIPasteboard.general.string = store.importLog.joined(separator: "\n")
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .accessibilityLabel("Copy log")
+                Button(role: .destructive) {
+                    store.clearLog()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .accessibilityLabel("Clear log")
+            }
+        }
     }
 }

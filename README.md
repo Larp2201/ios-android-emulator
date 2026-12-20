@@ -17,7 +17,7 @@ An iPhone hub for Android apps: import APKs and browse them in a game-library-st
 
 1. Create a new GitHub repository and push this folder to its `main` branch.
 2. GitHub Actions runs **Build IPA** automatically (or run it from the Actions tab).
-3. When it finishes, open the run and download **DroidLayer-ipa**. It's a zip containing `DroidLayer.ipa`.
+3. When it finishes, the IPA is published as a release: https://github.com/Larp2201/ios-android-emulator/releases/latest
 4. Sideload it with Sideloadly, AltStore or SideStore. They sign it with your Apple ID. A free Apple ID needs re-signing every 7 days.
 
 ## Build on a Mac

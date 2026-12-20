@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -44,3 +47,14 @@ jobs:
         with:
           name: DroidLayer-ipa
           path: DroidLayer.ipa
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: DroidLayer build ${{ github.run_number }}
+          body: |
+            Unsigned IPA. Sideload it with Sideloadly, AltStore or SideStore.
+            Built from ${{ github.sha }}.
+          files: DroidLayer.ipa
+          make_latest: true

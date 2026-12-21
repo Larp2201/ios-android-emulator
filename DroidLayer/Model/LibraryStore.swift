@@ -50,6 +50,12 @@ final class LibraryStore: ObservableObject {
         let fm = FileManager.default
         try? fm.createDirectory(at: LibraryPaths.apks, withIntermediateDirectories: true)
         try? fm.createDirectory(at: LibraryPaths.icons, withIntermediateDirectories: true)
+        // The Files app hides an app's folder while it's empty, so keep a note in it.
+        let note = LibraryPaths.documents.appendingPathComponent("Put APK files here.txt")
+        if !fm.fileExists(atPath: note.path) {
+            try? "Copy or move .apk files into this folder, then open DroidLayer. They import automatically.\n"
+                .write(to: note, atomically: true, encoding: .utf8)
+        }
         load()
         loadLog()
         let info = Bundle.main.infoDictionary

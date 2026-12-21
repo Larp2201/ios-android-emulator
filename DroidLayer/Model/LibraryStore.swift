@@ -19,11 +19,15 @@ enum LibraryPaths {
     static var icons: URL { root.appendingPathComponent("Icons", isDirectory: true) }
     static var library: URL { root.appendingPathComponent("library.json") }
     static var importLog: URL { root.appendingPathComponent("import-log.txt") }
-    /// Where iOS copies files sent to the app with "Open in" / the share sheet.
-    static var inbox: URL {
+    /// The app's folder in the Files app (On My iPhone > DroidLayer).
+    static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Inbox", isDirectory: true)
     }
+    /// Where older iOS versions copy files sent to the app.
+    static var inbox: URL { documents.appendingPathComponent("Inbox", isDirectory: true) }
+    /// Newer iOS versions copy them to tmp/<bundle id>-Inbox.
+    static var temporary: URL { FileManager.default.temporaryDirectory }
+    static var failedImports: URL { documents.appendingPathComponent("Failed imports", isDirectory: true) }
 
     static func apk(_ id: UUID) -> URL { apks.appendingPathComponent("\(id.uuidString).apk") }
     static func icon(_ id: UUID) -> URL { icons.appendingPathComponent("\(id.uuidString).png") }
@@ -48,6 +52,10 @@ final class LibraryStore: ObservableObject {
         try? fm.createDirectory(at: LibraryPaths.icons, withIntermediateDirectories: true)
         load()
         loadLog()
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        log("DroidLayer \(version) (build \(build)) started")
     }
 
     var totalSize: Int64 { apps.reduce(0) { $0 + $1.fileSize } }
@@ -90,23 +98,39 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// Imports anything iOS left in the app's Inbox. Runs whenever the app becomes active, so files
-    /// sent with "Open in DroidLayer" are picked up even if the open request itself never arrives.
-    func importPendingInboxFiles() {
+    /// Imports APKs waiting anywhere iOS may have put them: the app's folder in the Files app,
+    /// Documents/Inbox, or tmp/<bundle id>-Inbox. Runs whenever the app becomes active, so files
+    /// are picked up even if the open request itself never arrives.
+    func scanForIncomingFiles(reason: String) {
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(
-            at: LibraryPaths.inbox,
-            includingPropertiesForKeys: [.isRegularFileKey],
+        func regularFiles(in directory: URL) -> [URL] {
+            let items = (try? fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            return items.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+        }
+
+        var found = regularFiles(in: LibraryPaths.documents).filter { $0.pathExtension.lowercased() == "apk" }
+        found += regularFiles(in: LibraryPaths.inbox)
+        let temporaryItems = (try? fm.contentsOfDirectory(
+            at: LibraryPaths.temporary,
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else { return }
-        let regular = files.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
-        guard !regular.isEmpty else { return }
-        log("Found \(regular.count) file(s) waiting in Inbox")
-        enqueueImport(regular)
+        )) ?? []
+        for directory in temporaryItems where directory.lastPathComponent.hasSuffix("-Inbox") {
+            found += regularFiles(in: directory)
+        }
+
+        log("Checked for new files (\(reason)): \(found.count) found")
+        if !found.isEmpty {
+            enqueueImport(found)
+        }
     }
 
-    func handleOpenedURL(_ url: URL) {
-        log("Open request: \(url.path)")
+    func handleOpenedURL(_ url: URL, source: String = "onOpenURL") {
+        log("Open request via \(source): \(url.path)")
         guard url.isFileURL else {
             log("Ignored: not a file")
             return
@@ -143,21 +167,35 @@ final class LibraryStore: ObservableObject {
                 }
             }.value
             try finishImport(info: info, tempURL: tempURL)
-            removeIfInInbox(url)
+            cleanUpSource(url, succeeded: true)
             log("Added \(info.label) (\(info.packageName))")
             showBanner(.success, "Added \(info.label)")
         } catch {
-            // Clear failed Inbox files too, or they'd be retried every time the app opens.
-            removeIfInInbox(url)
+            cleanUpSource(url, succeeded: false)
             log("Failed \(url.lastPathComponent): \(error.localizedDescription)")
             showBanner(.failure, error.localizedDescription)
         }
     }
 
-    private func removeIfInInbox(_ url: URL) {
-        let inbox = Self.key(for: LibraryPaths.inbox)
-        if Self.key(for: url).hasPrefix(inbox + "/") {
-            try? FileManager.default.removeItem(at: url)
+    /// Removes copies inside DroidLayer's own folders once they're handled, so they aren't imported
+    /// again on the next scan. Files elsewhere (your own Files folders, iCloud) are never touched.
+    private func cleanUpSource(_ url: URL, succeeded: Bool) {
+        let fm = FileManager.default
+        let path = Self.key(for: url)
+        let inboxRoots = [Self.key(for: LibraryPaths.inbox), Self.key(for: LibraryPaths.temporary)]
+        if inboxRoots.contains(where: { path.hasPrefix($0 + "/") }) {
+            try? fm.removeItem(at: url)
+            return
+        }
+        guard Self.key(for: url.deletingLastPathComponent()) == Self.key(for: LibraryPaths.documents) else { return }
+        if succeeded {
+            try? fm.removeItem(at: url)
+        } else {
+            // Keep failed files where the user can find them, but out of the scan's way.
+            try? fm.createDirectory(at: LibraryPaths.failedImports, withIntermediateDirectories: true)
+            let destination = LibraryPaths.failedImports.appendingPathComponent(url.lastPathComponent)
+            try? fm.removeItem(at: destination)
+            try? fm.moveItem(at: url, to: destination)
         }
     }
 

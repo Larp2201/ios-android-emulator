@@ -74,7 +74,7 @@ struct LibraryView: View {
             .animation(.spring(duration: 0.35), value: store.banner)
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active {
-                    store.importPendingInboxFiles()
+                    store.scanForIncomingFiles(reason: "app opened")
                 }
             }
             .navigationTitle("DroidLayer")
